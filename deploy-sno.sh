@@ -794,6 +794,111 @@ setup_github_oauth() {
 }
 
 ###############################################################################
+# Optional — Restrict VM→LAN routing (run: ./deploy-sno.sh restrict_vm_lan)
+#
+# The libvirt network uses forward mode='route', so by default a compromised
+# node could reach the host's LAN as well as the internet. This blocks
+# VM-initiated traffic to private/LAN ranges (lateral movement) while keeping
+# internet egress and replies to inbound connections (GitHub Actions, a LAN
+# admin reaching the API) working.
+#
+# Ranges to block are set via RESTRICT_LAN_CIDRS (space-separated; entries
+# containing ':' are treated as IPv6). The defaults cover the range-identifiable
+# private space: RFC1918 + CGNAT/shared (RFC 6598) + link-local (v4) and ULA
+# fc00::/7 + link-local (v6). IPv6 LANs that use *global* addresses are
+# indistinguishable from the internet by range, so add your LAN's GUA prefix
+# here explicitly if you want it blocked. (Note: Tailscale and some overlay
+# networks use the CGNAT range 100.64.0.0/10 — drop it from the list if the
+# node needs to reach such a network.)
+# (The cluster's own fd01::/48 and fd02::/112 are inside fc00::/7 but never
+# traverse the host FORWARD chain, so blocking ULA does not affect them.)
+#
+# Rules are persisted (survive reboot) by default. Set RESTRICT_PERMANENT=false
+# to apply them to the running firewall only (transient — handy for testing).
+# Undo with unrestrict_vm_lan (honours the same flag).
+###############################################################################
+RESTRICT_LAN_CIDRS="${RESTRICT_LAN_CIDRS:-10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10}"
+
+# Emit "ipv4 <cidr>" / "ipv6 <cidr>" for each configured range.
+_lan_cidrs() {
+  local cidr
+  for cidr in ${RESTRICT_LAN_CIDRS}; do
+    [[ "${cidr}" == *:* ]] && echo "ipv6 ${cidr}" || echo "ipv4 ${cidr}"
+  done
+}
+
+# --permanent unless RESTRICT_PERMANENT=false (then runtime-only, transient).
+_restrict_perm_flag() {
+  [[ "${RESTRICT_PERMANENT:-true}" == "true" ]] && echo "--permanent"
+}
+
+restrict_vm_lan() {
+  echo "==> Restricting VM→LAN routing on ${BRIDGE_NAME}"
+  if ! command -v firewall-cmd &>/dev/null; then
+    echo "ERROR: firewall-cmd not found (this helper requires firewalld)" >&2; return 1
+  fi
+
+  local perm
+  perm=$(_restrict_perm_flag)
+
+  # Add a direct FORWARD rule only if it isn't already present.
+  _add_rule() {  # family priority args...
+    local fam="$1" prio="$2"; shift 2
+    if sudo firewall-cmd ${perm} --direct \
+         --query-rule "${fam}" filter FORWARD "${prio}" "$@" &>/dev/null; then
+      return 0
+    fi
+    sudo firewall-cmd ${perm} --direct \
+      --add-rule "${fam}" filter FORWARD "${prio}" "$@" >/dev/null
+  }
+
+  # Priority 0: accept replies to LAN/internet-initiated connections into the
+  # VM, so only NEW VM-initiated flows to the LAN get dropped below.
+  local fam
+  for fam in ipv4 ipv6; do
+    _add_rule "${fam}" 0 -i "${BRIDGE_NAME}" \
+      -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  done
+
+  # Priority 10: drop new VM-initiated traffic to each LAN range.
+  local cidr
+  while read -r fam cidr; do
+    _add_rule "${fam}" 10 -i "${BRIDGE_NAME}" -d "${cidr}" -j DROP
+    echo "    block ${BRIDGE_NAME} → ${cidr}"
+  done < <(_lan_cidrs)
+
+  # Permanent rules need a reload to take effect; runtime rules apply at once.
+  [[ -n "${perm}" ]] && sudo firewall-cmd --reload >/dev/null
+  echo "    done — VM can reach the internet but not: ${RESTRICT_LAN_CIDRS}"
+  [[ -z "${perm}" ]] && echo "    (runtime-only — lost on reboot or firewalld reload)"
+  echo "    (undo with: ./deploy-sno.sh unrestrict_vm_lan)"
+}
+
+unrestrict_vm_lan() {
+  echo "==> Removing VM→LAN restrictions on ${BRIDGE_NAME}"
+  if ! command -v firewall-cmd &>/dev/null; then
+    echo "ERROR: firewall-cmd not found (this helper requires firewalld)" >&2; return 1
+  fi
+
+  local perm
+  perm=$(_restrict_perm_flag)
+
+  local fam cidr
+  while read -r fam cidr; do
+    sudo firewall-cmd ${perm} --direct --remove-rule "${fam}" filter FORWARD 10 \
+      -i "${BRIDGE_NAME}" -d "${cidr}" -j DROP 2>/dev/null || true
+  done < <(_lan_cidrs)
+
+  for fam in ipv4 ipv6; do
+    sudo firewall-cmd ${perm} --direct --remove-rule "${fam}" filter FORWARD 0 \
+      -i "${BRIDGE_NAME}" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
+  done
+
+  [[ -n "${perm}" ]] && sudo firewall-cmd --reload >/dev/null
+  echo "    done — VM→LAN routing restored"
+}
+
+###############################################################################
 # Main
 ###############################################################################
 main() {

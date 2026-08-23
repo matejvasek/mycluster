@@ -147,6 +147,20 @@ GITHUB_CLIENT_ID=xxx GITHUB_CLIENT_SECRET=yyy GITHUB_USERS=charlie ./deploy-sno.
 
 # Re-apply host DNS routing after reboot (resolvectl settings are transient)
 ./deploy-sno.sh setup_dns
+
+# Block the VM from reaching your LAN (keeps internet egress + inbound API)
+./deploy-sno.sh restrict_vm_lan
+
+# Apply to the running firewall only (transient, not persisted) — for testing
+RESTRICT_PERMANENT=false ./deploy-sno.sh restrict_vm_lan
+
+# Defaults block RFC1918 + IPv6 ULA (fc00::/7). Add your LAN's *global*
+# IPv6 prefix too, since GUA is indistinguishable from the internet by range
+RESTRICT_LAN_CIDRS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 2001:db8::/48" \
+  ./deploy-sno.sh restrict_vm_lan
+
+# Undo the restriction
+./deploy-sno.sh unrestrict_vm_lan
 ```
 
 ## After deployment
@@ -206,6 +220,16 @@ sudo virsh net-undefine ocp-net
   traffic from the VM to services running on the host. If the VM needs
   to reach a host service, allow the port explicitly:
   `firewall-cmd --permanent --policy=libvirt-to-host --add-port=<port>/<proto>`
+- **VM to LAN (lateral movement)**: `libvirt-to-host` only protects the
+  host itself — with `forward mode='route'` the VM can still initiate
+  connections to *other* devices on your LAN. If the cluster is exposed
+  to the internet, run `./deploy-sno.sh restrict_vm_lan` to drop
+  VM-initiated traffic to private ranges (internet egress and inbound
+  connections such as the API still work). It installs firewalld direct
+  rules; `RESTRICT_LAN_CIDRS` controls the blocked ranges (defaults cover
+  RFC1918, CGNAT `100.64.0.0/10`, and IPv6 ULA `fc00::/7`). IPv6 LANs on
+  *global* addresses can't be matched by range, so add your LAN's GUA
+  prefix explicitly. Drop `100.64.0.0/10` if the node uses Tailscale.
 - **Slow SSH to the node**: Fedora enables `GSSAPIAuthentication` by
   default. Because dnsmasq resolves `BASE_DOMAIN` to the node IP, the
   Kerberos library tries to reach a KDC on the node (port 88/udp),
