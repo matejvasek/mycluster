@@ -213,7 +213,7 @@ apiVersion: v1beta1
 kind: AgentConfig
 metadata:
   name: ${CLUSTER_NAME}
-rendezvousIP: "${NODE_IPV4}"
+rendezvousIP: "${NODE_IPV6}"
 additionalNTPSources:
 - "${NTP_SERVER}"
 hosts:
