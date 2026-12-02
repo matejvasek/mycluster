@@ -92,6 +92,46 @@ BASE_DOMAIN=example.com IPV6_PREFIX=2001:db8:1:2 SSH_KEY="$(cat ~/.ssh/id_ed2551
 See the script header for the full list of variables (network CIDRs,
 file paths, cluster-internal subnets, etc.).
 
+### `.env` file
+
+Rather than exporting variables on every invocation, put them in a
+`.env` file. The script sources `./.env` (if present) before applying
+its defaults, which makes it the natural home for secrets and
+host-specific values. It is listed in `.gitignore` and never committed.
+
+```bash
+# .env
+SSH_KEY="$(cat ~/.ssh/id_ed25519.pub)"
+
+BASE_DOMAIN='example.com'
+
+IPV6_PREFIX="2001:0db8:8fcb:2cfe"
+NODE_IPV6="${IPV6_PREFIX}:821b:f21e:0f82:c437"
+GATEWAY_IPV6="${IPV6_PREFIX}:0739:388a:8839:36bd"
+NETWORK_CIDR_V6="${IPV6_PREFIX}::/64"
+NETWORK_PREFIX_V6="64"
+
+NODE_IPV4="10.26.51.2"
+GATEWAY_IPV4="10.26.51.1"
+NETWORK_CIDR_V4="10.26.51.0/24"
+
+# If GH login is desired
+GITHUB_CLIENT_ID="xxx"
+GITHUB_CLIENT_SECRET="$(secret-tool lookup name my-gh-secret)"
+GITHUB_USERS="alice,bob"
+```
+
+Two things worth knowing:
+
+- It is sourced as a shell script, so comments, quoting and command
+  substitution all work. The path is relative to the **current working
+  directory**, not to the script, so run `./deploy-sno.sh` from the
+  repository root.
+- A plain `VAR=value` in `.env` **overrides** a variable set on the
+  command line, since `.env` is sourced first and the assignment
+  clobbers the inherited value. Write `VAR="${VAR:-value}"` in `.env`
+  instead if you want the command line to win.
+
 ## Usage
 
 ### Full deployment
@@ -262,6 +302,7 @@ sudo virsh net-undefine ocp-net
 ```
 .
 ├── deploy-sno.sh        # deployment script
+├── .env                 # local configuration overrides (not committed)
 ├── pull-secrets.json    # Red Hat pull secret (not committed)
 ├── fullchain.pem        # TLS certificate chain (not committed)
 ├── privkey.pem          # TLS private key (not committed)
