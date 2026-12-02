@@ -82,6 +82,8 @@ defaults in the script.
 | `NTP_SERVER` | `pool.ntp.org` | NTP server |
 | `VM_NAME` | `ocp-sno` | Libvirt VM name |
 | `NETWORK_NAME` | `ocp-net` | Libvirt network name |
+| `BRIDGE_MAC` | hashed from `BASE_DOMAIN` | Host bridge MAC (see Notes) |
+| `NODE_MAC` | hashed from `CLUSTER_NAME.BASE_DOMAIN` | Node NIC MAC (see Notes) |
 
 Example with environment overrides:
 
@@ -283,6 +285,25 @@ sudo virsh net-undefine ocp-net
 
 ## Notes
 
+- **MAC addresses**: Both MACs are hashed into the QEMU OUI (`52:54:00`)
+  rather than hardcoded, and the seeds follow what each one identifies.
+  `BRIDGE_MAC` comes from `BASE_DOMAIN`, because the bridge belongs to the
+  network — every cluster under one domain shares the same bridge and so
+  gets the same value. `NODE_MAC` comes from the full
+  `CLUSTER_NAME.BASE_DOMAIN`, so each node on that shared bridge is
+  distinct. The node MAC used to be a hardcoded `52:54:00:00:00:01`, which
+  collided as soon as a second cluster existed — and since
+  `agent-config.yaml` matches the node's interface *by MAC*, two identical
+  MACs on one bridge fail in a confusing way. Pinning the *bridge* MAC
+  matters for a different reason: the node's IPv6 default route points at
+  the bridge's **link-local** address rather than at `GATEWAY_IPV6` —
+  link-local survives the ISP rotating the delegated prefix, but it is
+  EUI-64 of the bridge MAC, so letting libvirt regenerate that MAC on a
+  `net-define` would silently leave the node without a default route.
+  Neither value can be changed under a running cluster: a new `BRIDGE_MAC`
+  invalidates the node's default-route next hop, and a new `NODE_MAC`
+  stops `agent-config.yaml` matching the interface, so the node never gets
+  its static addresses. Both are rebuild-time settings.
 - **ISO caching**: The agent ISO is cached under `.iso-cache/` keyed by a
   hash of the install configs and the `openshift-install` version. Changing
   any config variable or upgrading the installer invalidates the cache.

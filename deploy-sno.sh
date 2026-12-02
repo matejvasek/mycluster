@@ -4,6 +4,22 @@ set -euo pipefail
 
 [ -f ".env" ] && source ".env"
 
+# Derive a stable, locally administered MAC (QEMU OUI) from an arbitrary seed,
+# so repeated runs and parallel clusters on one host never collide.
+stable_mac() {
+  printf '52:54:00:%s\n' \
+    "$(printf '%s' "$1" | sha256sum | sed 's/\(..\)\(..\)\(..\).*/\1:\2:\3/')"
+}
+
+# Derive an interface's IPv6 link-local from its MAC (EUI-64, U/L bit flipped).
+mac_to_lla() {
+  local m="${1//:/}" b0 b1 b2 b3 b4 b5
+  b0=$((0x${m:0:2} ^ 2)); b1=$((0x${m:2:2})); b2=$((0x${m:4:2}))
+  b3=$((0x${m:6:2}));     b4=$((0x${m:8:2})); b5=$((0x${m:10:2}))
+  printf 'fe80::%x:%x:%x:%x\n' $(( (b0<<8)|b1 )) $(( (b2<<8)|0xff )) \
+                               $(( 0xfe00|b3 ))  $(( (b4<<8)|b5 ))
+}
+
 ###############################################################################
 # Configuration — adjust these to your environment
 ###############################################################################
@@ -28,12 +44,14 @@ NTP_SERVER="${NTP_SERVER:-pool.ntp.org}"                  # public NTP pool (IPv
 # Libvirt
 NETWORK_NAME="${NETWORK_NAME:-ocp-net}"
 BRIDGE_NAME="${BRIDGE_NAME:-virbr-ocp}"
+BRIDGE_MAC="${BRIDGE_MAC:-$(stable_mac "${BASE_DOMAIN}")}"
+GATEWAY_LLA="${GATEWAY_LLA:-$(mac_to_lla "${BRIDGE_MAC}")}"   # bridge link-local
+NODE_MAC="${NODE_MAC:-$(stable_mac "${CLUSTER_NAME}.${BASE_DOMAIN}")}"
 VM_NAME="${VM_NAME:-ocp-sno}"
 VM_VCPUS="${VM_VCPUS:-12}"
 VM_RAM="${VM_RAM:-32768}"        # MiB  (minimum 16384, 32768+ recommended)
 VM_DISK="${VM_DISK:-120}"        # GiB  (OS)
 VM_DATA_DISK="${VM_DATA_DISK:-80}"   # GiB  (storage / LVMS)
-MAC_ADDRESS="${MAC_ADDRESS:-52:54:00:00:00:01}"
 LIBVIRT_IMAGES="/var/lib/libvirt/images"
 
 # Cluster-internal networks (dual-stack: IPv4 first, then IPv6)
@@ -117,6 +135,7 @@ create_network() {
   <name>${NETWORK_NAME}</name>
   <forward mode='route'/>
   <bridge name='${BRIDGE_NAME}' stp='on' delay='0'/>
+  <mac address='${BRIDGE_MAC}'/>
   <dns>
     <host ip='${NODE_IPV4}'>
       <hostname>sno.${CLUSTER_NAME}.${BASE_DOMAIN}</hostname>
@@ -221,7 +240,7 @@ hosts:
   role: master
   interfaces:
   - name: ${NODE_IFACE}
-    macAddress: "${MAC_ADDRESS}"
+    macAddress: "${NODE_MAC}"
   rootDeviceHints:
     deviceName: /dev/vda
   networkConfig:
@@ -252,7 +271,7 @@ hosts:
         next-hop-interface: ${NODE_IFACE}
         table-id: 254
       - destination: "::/0"
-        next-hop-address: "${GATEWAY_IPV6}"
+        next-hop-address: "${GATEWAY_LLA}"
         next-hop-interface: ${NODE_IFACE}
         table-id: 254
 AGENTEOF
@@ -332,7 +351,7 @@ create_vm() {
     --os-variant fedora-coreos-stable \
     --disk "path=${LIBVIRT_IMAGES}/${VM_NAME}.qcow2,size=${VM_DISK},bus=virtio,format=qcow2,cache=writeback" \
     --disk "path=${LIBVIRT_IMAGES}/${VM_NAME}-data.qcow2,size=${VM_DATA_DISK},bus=virtio,format=qcow2,cache=writeback" \
-    --network "network=${NETWORK_NAME},mac=${MAC_ADDRESS},model=virtio" \
+    --network "network=${NETWORK_NAME},mac=${NODE_MAC},model=virtio" \
     --cdrom "${vm_iso}" \
     --boot uefi \
     --graphics vnc,listen=:: \
