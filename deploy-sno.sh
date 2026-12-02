@@ -43,6 +43,7 @@ NTP_SERVER="${NTP_SERVER:-pool.ntp.org}"                  # public NTP pool (IPv
 
 # Libvirt
 NETWORK_NAME="${NETWORK_NAME:-ocp-net}"
+NETWORK_MODE="${NETWORK_MODE:-route}"   # 'route' (LAN-reachable) or 'nat' (host-only)
 BRIDGE_NAME="${BRIDGE_NAME:-virbr-ocp}"
 BRIDGE_MAC="${BRIDGE_MAC:-$(stable_mac "${BASE_DOMAIN}")}"
 GATEWAY_LLA="${GATEWAY_LLA:-$(mac_to_lla "${BRIDGE_MAC}")}"   # bridge link-local
@@ -122,18 +123,28 @@ preflight() {
 # Step 1 — Libvirt network
 ###############################################################################
 create_network() {
-  echo "==> Creating libvirt network '${NETWORK_NAME}'"
+  echo "==> Creating libvirt network '${NETWORK_NAME}' (forward mode: ${NETWORK_MODE})"
   if sudo virsh net-info "${NETWORK_NAME}" &>/dev/null; then
     echo "    network already exists, skipping"
     return
   fi
+
+  # NAT masquerades IPv4 only unless asked otherwise, which would strand the
+  # IPv6 side — a ULA prefix has no path off the host without NAT66.
+  local forward_xml
+  case "${NETWORK_MODE}" in
+    route) forward_xml="<forward mode='route'/>" ;;
+    nat)   forward_xml="<forward mode='nat'><nat ipv6='yes'/></forward>" ;;
+    *) echo "ERROR: NETWORK_MODE must be 'route' or 'nat' (got '${NETWORK_MODE}')" >&2
+       return 1 ;;
+  esac
 
   local net_xml
   net_xml=$(mktemp /tmp/ocp-net-XXXXXX.xml)
   cat > "${net_xml}" <<XMLEOF
 <network xmlns:dnsmasq='http://libvirt.org/schemas/network/dnsmasq/1.0'>
   <name>${NETWORK_NAME}</name>
-  <forward mode='route'/>
+  ${forward_xml}
   <bridge name='${BRIDGE_NAME}' stp='on' delay='0'/>
   <mac address='${BRIDGE_MAC}'/>
   <dns>
@@ -814,8 +825,9 @@ setup_github_oauth() {
 ###############################################################################
 # Optional — Restrict VM→LAN routing (run: ./deploy-sno.sh restrict_vm_lan)
 #
-# The libvirt network uses forward mode='route', so by default a compromised
-# node could reach the host's LAN as well as the internet. This blocks
+# The host forwards the VM's traffic (route mode, and nat mode too — masquerade
+# happens in POSTROUTING, after FORWARD), so by default a compromised node could
+# reach the host's LAN as well as the internet. This blocks
 # VM-initiated traffic to private/LAN ranges (lateral movement) while keeping
 # internet egress and replies to inbound connections (GitHub Actions, a LAN
 # admin reaching the API) working.

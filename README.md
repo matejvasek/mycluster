@@ -16,10 +16,10 @@ installs LVM Storage and the internal image registry.
 
 ### Network routing
 
-The libvirt network uses `forward mode='route'`, which means the host
-machine acts as a router for the VM subnet. You need to add static
-routes on your network router so that traffic to the VM subnets is
-forwarded to the host machine:
+By default the libvirt network uses `forward mode='route'`, which means
+the host machine acts as a router for the VM subnet. You need to add
+static routes on your network router so that traffic to the VM subnets
+is forwarded to the host machine:
 
 | Destination | Via (host machine) |
 |-------------|-------------------|
@@ -28,6 +28,87 @@ forwarded to the host machine:
 
 Without these routes the VM has no internet access and is unreachable
 from the rest of the network.
+
+If you cannot (or would rather not) touch the router, set
+`NETWORK_MODE=nat` to use `forward mode='nat'` instead. The host
+masquerades the VM's traffic behind its own address, so the cluster
+gets internet access with no router configuration at all — but it is
+then reachable **only from the host**, since nothing on the LAN knows a
+route back to the VM subnet. Good for a throwaway or development
+cluster; not for one anything else needs to reach. Both address
+families are masqueraded (`<nat ipv6='yes'/>`); libvirt NATs only IPv4
+by default, which would leave a ULA prefix with no path off the host.
+
+### Exposing the cluster in NAT mode
+
+If the cluster must be reachable from the LAN anyway, forward the three
+public ports from the host to the node. Everything below is on the
+**host**; the node needs no changes.
+
+| Port | Serves |
+|------|--------|
+| `6443/tcp` | Kubernetes API (`api.<cluster>.<domain>`) |
+| `443/tcp` | Ingress / routes |
+| `80/tcp` | Ingress (redirects to 443) |
+
+Pick the zone that holds your LAN interface, not the libvirt one:
+
+```bash
+ZONE=$(sudo firewall-cmd --get-zone-of-interface=eno1)   # your LAN NIC
+```
+
+`--add-forward-port` is IPv4-only, so IPv6 needs a rich rule:
+
+```bash
+for p in 6443 443 80; do
+  sudo firewall-cmd --permanent --zone="$ZONE" \
+    --add-forward-port="port=$p:proto=tcp:toaddr=10.0.200.10"
+  sudo firewall-cmd --permanent --zone="$ZONE" \
+    --add-rich-rule="rule family=ipv6 forward-port port=$p protocol=tcp to-port=$p to-addr=2001:db8::2"
+done
+```
+
+DNAT alone is not enough. In NAT mode libvirt's own filter rules accept
+only `RELATED,ESTABLISHED` traffic *into* the guest network and reject
+everything else, so new inbound connections die after being
+redirected — unlike route mode, which accepts them. Add a matching
+allow (same `--direct` mechanism `restrict_vm_lan` uses):
+
+```bash
+sudo firewall-cmd --permanent --direct --add-rule ipv4 filter FORWARD 0 \
+  -o virbr-ocp -d 10.0.200.10 -p tcp -m multiport --dports 80,443,6443 \
+  -j ACCEPT
+sudo firewall-cmd --permanent --direct --add-rule ipv6 filter FORWARD 0 \
+  -o virbr-ocp -d 2001:db8::2 -p tcp -m multiport --dports 80,443,6443 \
+  -j ACCEPT
+sudo firewall-cmd --reload
+```
+
+Then point DNS at the **host**, not at the node — `api` and `*.apps`
+must resolve to the host's LAN/public address, since that is the only
+address the forwards listen on. (The DNS table in the next section
+assumes route mode.) Ingress still routes correctly because this is
+plain L4 forwarding: SNI, the `Host` header and the client's source
+address all survive.
+
+Verify, from another machine:
+
+```bash
+curl -k -o /dev/null -w '%{http_code}\n' https://api.ocp.mydomain.io:6443/version
+```
+
+A `401` or `403` means the forward works (the API answered and refused
+an unauthenticated caller); a hang or `Connection refused` means it did
+not. To see what actually got installed:
+
+```bash
+sudo nft list table ip libvirt_network      # nftables backend (libvirt 10+)
+sudo iptables -t nat -S | grep -- '--to-destination'
+sudo iptables -S LIBVIRT_FWI                # iptables backend
+```
+
+Note that `firewall-cmd --reload` makes libvirt reinstall its own
+rules, so re-check ordering after one.
 
 ### DNS
 
@@ -82,6 +163,7 @@ defaults in the script.
 | `NTP_SERVER` | `pool.ntp.org` | NTP server |
 | `VM_NAME` | `ocp-sno` | Libvirt VM name |
 | `NETWORK_NAME` | `ocp-net` | Libvirt network name |
+| `NETWORK_MODE` | `route` | Libvirt forward mode: `route` or `nat` (see Network routing) |
 | `BRIDGE_MAC` | hashed from `BASE_DOMAIN` | Host bridge MAC (see Notes) |
 | `NODE_MAC` | hashed from `CLUSTER_NAME.BASE_DOMAIN` | Node NIC MAC (see Notes) |
 
