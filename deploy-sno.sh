@@ -17,7 +17,7 @@ GATEWAY_IPV4="${GATEWAY_IPV4:-${IPV4_SUBNET}.1}"      # host bridge IPv4
 NETWORK_CIDR_V4="${NETWORK_CIDR_V4:-${IPV4_SUBNET}.0/24}"
 
 # IPv6 networking (externally routed — DNS/ingress face this side)
-IPV6_PREFIX="${IPV6_PREFIX:-2002:db8:cafe:d893}"
+IPV6_PREFIX="${IPV6_PREFIX:-2001:0db8:0000:0000}"
 NODE_IPV6="${NODE_IPV6:-${IPV6_PREFIX}::2}"
 GATEWAY_IPV6="${GATEWAY_IPV6:-${IPV6_PREFIX}::1}"         # host bridge IPv6
 DNS_SERVERS="${DNS_SERVERS:-[\"${GATEWAY_IPV6}\", \"${GATEWAY_IPV4}\"]}"  # YAML flow list; host forwards (DNS64+NAT64 upstream)

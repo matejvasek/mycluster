@@ -72,7 +72,7 @@ defaults in the script.
 |----------|---------|-------------|
 | `CLUSTER_NAME` | `ocp` | Cluster name |
 | `BASE_DOMAIN` | `mydomain.io` | Base DNS domain |
-| `IPV6_PREFIX` | `2002:db8:cafe:d893` | IPv6 /64 prefix (node/gateway derived from this) |
+| `IPV6_PREFIX` | `2001:0db8:0000:0000` | IPv6 /64 prefix (node/gateway derived from this) |
 | `IPV4_SUBNET` | `10.0.200` | IPv4 /24 subnet (node/gateway derived from this) |
 | `SSH_KEY` | *(empty)* | SSH public key for `core` user |
 | `VM_VCPUS` | `12` | Virtual CPUs |
