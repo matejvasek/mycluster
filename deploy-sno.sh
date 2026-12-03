@@ -2,7 +2,11 @@
 # Deploy Single-Node OpenShift on libvirt/KVM (dual-stack, agent-based installer)
 set -euo pipefail
 
-[ -f ".env" ] && source ".env"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Overrides live next to the script, like every other file it reads, so the
+# run does not depend on the working directory you launched it from.
+[ -f "${SCRIPT_DIR}/.env" ] && source "${SCRIPT_DIR}/.env"
 
 # Derive a stable, locally administered MAC (QEMU OUI) from an arbitrary seed,
 # so repeated runs and parallel clusters on one host never collide.
@@ -63,8 +67,7 @@ CLUSTER_HOST_PREFIX_V6=64
 SERVICE_NETWORK_CIDR_V4="172.30.0.0/16"
 SERVICE_NETWORK_CIDR_V6="fd02::/112"
 
-# Files (relative to script directory)
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Files (relative to script directory; SCRIPT_DIR is set at the top)
 PULL_SECRET_FILE="${PULL_SECRET_FILE:-${SCRIPT_DIR}/pull-secrets.json}"
 SSH_KEY="${SSH_KEY:-}"  # set via environment or paste here
 CERT_FILE="${CERT_FILE:-${SCRIPT_DIR}/fullchain.pem}"

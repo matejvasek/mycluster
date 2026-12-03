@@ -179,8 +179,8 @@ file paths, cluster-internal subnets, etc.).
 ### `.env` file
 
 Rather than exporting variables on every invocation, put them in a
-`.env` file. The script sources `./.env` (if present) before applying
-its defaults, which makes it the natural home for secrets and
+`.env` file next to the script. It is sourced (if present) before the
+defaults are applied, which makes it the natural home for secrets and
 host-specific values. It is listed in `.gitignore` and never committed.
 
 ```bash
@@ -208,9 +208,9 @@ GITHUB_USERS="alice,bob"
 Two things worth knowing:
 
 - It is sourced as a shell script, so comments, quoting and command
-  substitution all work. The path is relative to the **current working
-  directory**, not to the script, so run `./deploy-sno.sh` from the
-  repository root.
+  substitution all work. It is resolved **relative to the script**, like
+  `pull-secrets.json` and the certificate files, so the working directory
+  you launch from does not matter.
 - A plain `VAR=value` in `.env` **overrides** a variable set on the
   command line, since `.env` is sourced first and the assignment
   clobbers the inherited value. Write `VAR="${VAR:-value}"` in `.env`
