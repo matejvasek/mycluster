@@ -180,6 +180,7 @@ defaults in the script.
 | `CLUSTER_NAME` | `ocp` | Cluster name |
 | `BASE_DOMAIN` | `mydomain.io` | Base DNS domain |
 | `IPV6_PREFIX` | ULA hashed from `BASE_DOMAIN` | IPv6 /64 prefix (node/gateway derived from this; see Notes) |
+| `IPV6_DEFAULT_ROUTE` | `auto` | Give the node a `::/0` route? `auto` only if this host has one (see Notes) |
 | `IPV4_SUBNET` | `10.0.200` | IPv4 /24 subnet (node/gateway derived from this) |
 | `SSH_KEY` | *(empty)* | SSH public key for `core` user |
 | `VM_VCPUS` | `12` | Virtual CPUs |
@@ -441,6 +442,18 @@ sudo virsh net-undefine ocp-net
   somewhere, and both sources are bad defaults: `2001:db8::/32` is the
   documentation range and is not routable, while a slice of an ISP
   delegation eventually rotates. Override it for route mode.
+- **IPv6 default route**: `IPV6_DEFAULT_ROUTE=auto` gives the node a `::/0`
+  only when this host has an IPv6 default route of its own to forward it to.
+  The next hop is the bridge's link-local address, which is on-link, so a
+  `::/0` pointing at a host that cannot forward is worse than no route at
+  all: the node cannot tell the difference and every IPv6-only destination
+  costs a full SYN timeout. With no `::/0` the kernel fails `connect()` with
+  `ENETUNREACH` immediately and `getaddrinfo` drops the AAAA candidates, so
+  IPv4 is tried first rather than last. Note this covers the node only —
+  pods get their `::/0` from OVN-Kubernetes' CNI, pointing at the OVN
+  gateway router, regardless of the host routing table. Unlike `IPV6_PREFIX`
+  this is not frozen at install time: the route lands in a NetworkManager
+  keyfile and can be changed later with a MachineConfig.
 - **ISO caching**: The agent ISO is cached under `.iso-cache/` keyed by a
   hash of the install configs and the `openshift-install` version. Changing
   any config variable or upgrading the installer invalidates the cache.

@@ -41,6 +41,22 @@ stable_ula() {
   printf 'fd%s:%s:%s:0000\n' "${h:0:2}" "${h:2:4}" "${h:6:4}"
 }
 
+# Whether the node should be given a ::/0 route (see IPV6_DEFAULT_ROUTE).
+#
+# A default route whose next hop is on-link is indistinguishable, from the
+# node's side, from one that works: packets leave for the bridge and the host
+# silently has nowhere to put them. Every IPv6-only destination then costs a
+# full SYN timeout. With no ::/0 at all the kernel fails the connect() with
+# ENETUNREACH immediately and getaddrinfo drops the AAAA candidates outright,
+# so the IPv4 attempt happens first instead of last.
+node_gets_ipv6_default_route() {
+  case "${IPV6_DEFAULT_ROUTE}" in
+    yes) return 0 ;;
+    no)  return 1 ;;
+    *)   [[ -n "$(ip -6 route show default 2>/dev/null)" ]] ;;
+  esac
+}
+
 ###############################################################################
 # Configuration — adjust these to your environment
 ###############################################################################
@@ -66,6 +82,11 @@ GATEWAY_IPV6="${GATEWAY_IPV6:-${IPV6_PREFIX}::1}"         # host bridge IPv6
 DNS_SERVERS="${DNS_SERVERS:-[\"${GATEWAY_IPV6}\", \"${GATEWAY_IPV4}\"]}"  # YAML flow list; host forwards (DNS64+NAT64 upstream)
 NETWORK_CIDR_V6="${NETWORK_CIDR_V6:-${IPV6_PREFIX}::/64}"
 NETWORK_PREFIX_V6="${NETWORK_PREFIX_V6:-64}"
+# Does the node get a ::/0 route? 'auto' gives it one only when this host has
+# an IPv6 default route to forward it to; 'yes'/'no' decide for us. Unlike
+# IPV6_PREFIX this is not frozen at install time — the route lands in a
+# NetworkManager keyfile and can be changed later with a MachineConfig.
+IPV6_DEFAULT_ROUTE="${IPV6_DEFAULT_ROUTE:-auto}"   # auto | yes | no
 NTP_SERVER="${NTP_SERVER:-pool.ntp.org}"                  # public NTP pool (IPv4+IPv6)
 
 # Libvirt
@@ -228,6 +249,23 @@ generate_configs() {
   local pull_secret
   pull_secret=$(<"${PULL_SECRET_FILE}")
 
+  # The node's default routes, built here rather than inline because the IPv6
+  # one is conditional (see node_gets_ipv6_default_route).
+  local routes_yaml
+  routes_yaml="      - destination: 0.0.0.0/0
+        next-hop-address: \"${GATEWAY_IPV4}\"
+        next-hop-interface: ${NODE_IFACE}
+        table-id: 254"
+  if node_gets_ipv6_default_route; then
+    routes_yaml+="
+      - destination: \"::/0\"
+        next-hop-address: \"${GATEWAY_LLA}\"
+        next-hop-interface: ${NODE_IFACE}
+        table-id: 254"
+  else
+    echo "    omitting ::/0 from the node (IPV6_DEFAULT_ROUTE=${IPV6_DEFAULT_ROUTE})"
+  fi
+
   # --- install-config.yaml ---
   cat > "${INSTALL_DIR}/install-config.yaml" <<CFGEOF
 apiVersion: v1
@@ -303,14 +341,7 @@ hosts:
         server: ${DNS_SERVERS}
     routes:
       config:
-      - destination: 0.0.0.0/0
-        next-hop-address: "${GATEWAY_IPV4}"
-        next-hop-interface: ${NODE_IFACE}
-        table-id: 254
-      - destination: "::/0"
-        next-hop-address: "${GATEWAY_LLA}"
-        next-hop-interface: ${NODE_IFACE}
-        table-id: 254
+${routes_yaml}
 AGENTEOF
 
   # Keep a backup (openshift-install consumes the originals)
@@ -962,6 +993,8 @@ main() {
   echo " SNO Deployment: ${CLUSTER_NAME}.${BASE_DOMAIN}"
   echo " Node IPv4:      ${NODE_IPV4}"
   echo " Node IPv6:      ${NODE_IPV6}"
+  node_gets_ipv6_default_route \
+    || echo " IPv6 egress:    none — node gets no ::/0 (IPV6_DEFAULT_ROUTE)"
   if [[ "${NETWORK_MODE}" == "nat" ]]; then
     echo " Reachable from: this host only (NETWORK_MODE=nat)"
   else
