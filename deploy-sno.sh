@@ -61,7 +61,7 @@ node_gets_ipv6_default_route() {
 # Configuration — adjust these to your environment
 ###############################################################################
 CLUSTER_NAME="${CLUSTER_NAME:-ocp}"
-BASE_DOMAIN="${BASE_DOMAIN:-mydomain.io}"
+BASE_DOMAIN="${BASE_DOMAIN:-vms.home.arpa}"
 
 # IPv4 networking (routed via host to local network)
 IPV4_SUBNET="${IPV4_SUBNET:-10.0.200}"

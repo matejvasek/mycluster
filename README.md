@@ -120,7 +120,7 @@ SNI, the `Host` header and the client's source address all survive.
 Verify, from another machine:
 
 ```bash
-curl -k -o /dev/null -w '%{http_code}\n' https://api.ocp.mydomain.io:6443/version
+curl -k -o /dev/null -w '%{http_code}\n' https://api.ocp.vms.home.arpa:6443/version
 ```
 
 A `401` or `403` means the forward works (the API answered and refused
@@ -148,9 +148,9 @@ these records at the node's IP addresses in your DNS server:
 
 | Record | Example |
 |--------|---------|
-| `api.<cluster>.<domain>` | `api.ocp.mydomain.io` |
-| `api-int.<cluster>.<domain>` | `api-int.ocp.mydomain.io` |
-| `*.apps.<cluster>.<domain>` | `*.apps.ocp.mydomain.io` |
+| `api.<cluster>.<domain>` | `api.ocp.vms.home.arpa` |
+| `api-int.<cluster>.<domain>` | `api-int.ocp.vms.home.arpa` |
+| `*.apps.<cluster>.<domain>` | `*.apps.ocp.vms.home.arpa` |
 
 **Do not** create a `*.<cluster>.<domain>` wildcard record. The
 installer queries `validateNoWildcardDNS.<cluster>.<domain>` and
@@ -178,7 +178,7 @@ defaults in the script.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CLUSTER_NAME` | `ocp` | Cluster name |
-| `BASE_DOMAIN` | `mydomain.io` | Base DNS domain |
+| `BASE_DOMAIN` | `vms.home.arpa` | Base DNS domain |
 | `IPV6_PREFIX` | ULA hashed from `BASE_DOMAIN` | IPv6 /64 prefix (node/gateway derived from this; see Notes) |
 | `IPV6_DEFAULT_ROUTE` | `auto` | Give the node a `::/0` route? `auto` only if this host has one (see Notes) |
 | `IPV4_SUBNET` | `10.0.200` | IPv4 /24 subnet (node/gateway derived from this) |
@@ -402,7 +402,7 @@ sudo virsh net-undefine ocp-net
   timeout before SSH falls back to publickey. Fix by disabling GSSAPI
   in `~/.ssh/config`:
   ```
-  Host *.mydomain.io
+  Host *.vms.home.arpa
       GSSAPIAuthentication no
   ```
 
