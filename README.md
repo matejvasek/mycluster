@@ -2,8 +2,14 @@
 
 Deploy a Single-Node OpenShift (SNO) cluster on libvirt/KVM using the
 agent-based installer. The script creates a dual-stack (IPv4 + IPv6) VM
-with static networking, applies custom TLS certificates, and optionally
-installs LVM Storage and the internal image registry.
+with static networking behind a NAT'd libvirt network, applies custom
+TLS certificates, and optionally installs LVM Storage and the internal
+image registry.
+
+Out of the box it needs nothing from your router: the node sits on a
+private IPv4 subnet and a generated IPv6 ULA, and the host masquerades
+both. That makes the cluster reachable only from the host — see
+[Network routing](#network-routing) to put it on the LAN instead.
 
 ## Prerequisites
 
@@ -16,34 +22,49 @@ installs LVM Storage and the internal image registry.
 
 ### Network routing
 
-By default the libvirt network uses `forward mode='route'`, which means
-the host machine acts as a router for the VM subnet. You need to add
-static routes on your network router so that traffic to the VM subnets
-is forwarded to the host machine:
+By default the libvirt network uses `forward mode='nat'`: the host
+masquerades the VM's traffic behind its own address, so the cluster
+gets internet access with no router configuration at all. The cost is
+that it is reachable **only from the host**, since nothing on the LAN
+knows a route back to the VM subnet. Both address families are
+masqueraded (`<nat ipv6='yes'/>`); libvirt NATs only IPv4 by default,
+which would leave the ULA prefix with no path off the host.
+
+This is the right default for a development or throwaway cluster, and
+it pairs with the generated IPv6 ULA — neither depends on anything
+outside this machine. If the cluster needs to be reachable from
+elsewhere, you have two options.
+
+**Forward the ports** (keeps NAT, no router changes) — see
+[Exposing the cluster in NAT mode](#exposing-the-cluster-in-nat-mode)
+below. Good when you only need the API and ingress.
+
+**Or set `NETWORK_MODE=route`**, which makes the host a router for the
+VM subnet rather than masquerading it. The node then has real,
+directly-reachable addresses, but your router has to learn where they
+live:
 
 | Destination | Via (host machine) |
 |-------------|-------------------|
 | `10.0.200.0/24` | host's LAN IPv4 address |
 | IPv6 prefix (`/64`) | host's link-local IPv6 address (`fe80::...`) |
 
-Without these routes the VM has no internet access and is unreachable
-from the rest of the network.
+Without those static routes, route mode leaves the VM with no internet
+access *and* unreachable from the rest of the network — strictly worse
+than the NAT default, so only switch if you can add them.
 
-If you cannot (or would rather not) touch the router, set
-`NETWORK_MODE=nat` to use `forward mode='nat'` instead. The host
-masquerades the VM's traffic behind its own address, so the cluster
-gets internet access with no router configuration at all — but it is
-then reachable **only from the host**, since nothing on the LAN knows a
-route back to the VM subnet. Good for a throwaway or development
-cluster; not for one anything else needs to reach. Both address
-families are masqueraded (`<nat ipv6='yes'/>`); libvirt NATs only IPv4
-by default, which would leave a ULA prefix with no path off the host.
+Route mode also wants a different `IPV6_PREFIX`. The default ULA is
+reachable only on this host by design; to make the node addressable
+from the LAN, override it with a prefix your network actually routes
+(see [Configuration](#configuration)). Note that a prefix delegated by
+an ISP will eventually rotate, and `machineNetwork` is fixed at install
+time — see [Caveats](#caveats).
 
 ### Exposing the cluster in NAT mode
 
-If the cluster must be reachable from the LAN anyway, forward the three
-public ports from the host to the node. Everything below is on the
-**host**; the node needs no changes.
+To reach the cluster from the LAN without giving up NAT, forward the
+three public ports from the host to the node. Everything below is on
+the **host**; the node needs no changes.
 
 | Port | Serves |
 |------|--------|
@@ -84,12 +105,17 @@ sudo firewall-cmd --permanent --direct --add-rule ipv6 filter FORWARD 0 \
 sudo firewall-cmd --reload
 ```
 
+Substitute your own node IPv6 for `2001:db8::2` above — with the
+default ULA it will be something like `fd96:70f4:8839:0000::2`. Run
+`./deploy-sno.sh` with no arguments to see the resolved values, or
+check `NODE_IPV6` in the generated `agent-config.yaml`.
+
 Then point DNS at the **host**, not at the node — `api` and `*.apps`
 must resolve to the host's LAN/public address, since that is the only
 address the forwards listen on. (The DNS table in the next section
-assumes route mode.) Ingress still routes correctly because this is
-plain L4 forwarding: SNI, the `Host` header and the client's source
-address all survive.
+assumes route mode, where the node's own addresses are reachable.)
+Ingress still routes correctly because this is plain L4 forwarding:
+SNI, the `Host` header and the client's source address all survive.
 
 Verify, from another machine:
 
@@ -153,7 +179,7 @@ defaults in the script.
 |----------|---------|-------------|
 | `CLUSTER_NAME` | `ocp` | Cluster name |
 | `BASE_DOMAIN` | `mydomain.io` | Base DNS domain |
-| `IPV6_PREFIX` | `2001:0db8:0000:0000` | IPv6 /64 prefix (node/gateway derived from this) |
+| `IPV6_PREFIX` | ULA hashed from `BASE_DOMAIN` | IPv6 /64 prefix (node/gateway derived from this; see Notes) |
 | `IPV4_SUBNET` | `10.0.200` | IPv4 /24 subnet (node/gateway derived from this) |
 | `SSH_KEY` | *(empty)* | SSH public key for `core` user |
 | `VM_VCPUS` | `12` | Virtual CPUs |
@@ -163,7 +189,7 @@ defaults in the script.
 | `NTP_SERVER` | `pool.ntp.org` | NTP server |
 | `VM_NAME` | `ocp-sno` | Libvirt VM name |
 | `NETWORK_NAME` | `ocp-net` | Libvirt network name |
-| `NETWORK_MODE` | `route` | Libvirt forward mode: `route` or `nat` (see Network routing) |
+| `NETWORK_MODE` | `nat` | Libvirt forward mode: `nat` or `route` (see Network routing) |
 | `BRIDGE_MAC` | hashed from `BASE_DOMAIN` | Host bridge MAC (see Notes) |
 | `NODE_MAC` | hashed from `CLUSTER_NAME.BASE_DOMAIN` | Node NIC MAC (see Notes) |
 
@@ -340,13 +366,27 @@ sudo virsh net-undefine ocp-net
   cannot register the node. Fix by approving the pending CSRs (may
   need two rounds):
   `oc get csr -o name | xargs oc adm certificate approve`
+- **The IPv6 prefix is fixed at install time**: `machineNetwork` goes
+  into `install-config.yaml` and the node's addresses are written
+  statically into its ignition, so neither follows a prefix change.
+  This is why the default is a ULA — it never rotates. If you override
+  `IPV6_PREFIX` with a slice of an ISP delegation and that delegation
+  later changes, the node keeps its old address on a bridge that no
+  longer carries that prefix: IPv6 egress, IPv6 pod egress, and the
+  node's IPv6 resolver all stop working. The cluster itself survives,
+  because IPv4 is listed first in all three networks and so is the
+  primary family — etcd, the API certs and the kubelet node IP key off
+  the unchanged `10.x` address. Changing the IPv6 half back by hand is
+  not supported; the supported path is the Lifecycle Agent's `IPConfig`
+  CR, and the cheap path is a rebuild.
 - **Firewall (VM to host)**: Firewalld's `libvirt-to-host` policy blocks
   traffic from the VM to services running on the host. If the VM needs
   to reach a host service, allow the port explicitly:
   `firewall-cmd --permanent --policy=libvirt-to-host --add-port=<port>/<proto>`
 - **VM to LAN (lateral movement)**: `libvirt-to-host` only protects the
-  host itself — with `forward mode='route'` the VM can still initiate
-  connections to *other* devices on your LAN. If the cluster is exposed
+  host itself — the VM can still initiate connections to *other* devices
+  on your LAN, in both forward modes. Masquerading does not contain it:
+  that happens in `POSTROUTING`, after the `FORWARD` rules. If the cluster is exposed
   to the internet, run `./deploy-sno.sh restrict_vm_lan` to drop
   VM-initiated traffic to private ranges (internet egress and inbound
   connections such as the API still work). It installs firewalld direct
@@ -386,6 +426,21 @@ sudo virsh net-undefine ocp-net
   invalidates the node's default-route next hop, and a new `NODE_MAC`
   stops `agent-config.yaml` matching the interface, so the node never gets
   its static addresses. Both are rebuild-time settings.
+- **IPv6 prefix**: `IPV6_PREFIX` defaults to an RFC 4193 ULA —
+  `fd` + a 40-bit global ID + subnet `0000`, leaving the rest of the
+  `fdXX:XXXX:XXXX::/48` free. The global ID is hashed from `BASE_DOMAIN`
+  for the same reason `BRIDGE_MAC` is: the prefix belongs to the network,
+  which every cluster under one domain shares. RFC 4193 asks for a
+  *randomly* generated global ID, and a hash gives the property that
+  matters — two sites choosing independently will not collide — while
+  adding one that `/dev/urandom` cannot: reproducibility. The prefix is
+  written into the node's ignition at install time and cannot be changed
+  afterwards without a re-IP, so re-rolling it on the next invocation
+  would silently desync `generate_configs` from the running cluster.
+  A ULA was chosen over a global prefix because a GUA has to come from
+  somewhere, and both sources are bad defaults: `2001:db8::/32` is the
+  documentation range and is not routable, while a slice of an ISP
+  delegation eventually rotates. Override it for route mode.
 - **ISO caching**: The agent ISO is cached under `.iso-cache/` keyed by a
   hash of the install configs and the `openshift-install` version. Changing
   any config variable or upgrading the installer invalidates the cache.

@@ -24,6 +24,23 @@ mac_to_lla() {
                                $(( 0xfe00|b3 ))  $(( (b4<<8)|b5 ))
 }
 
+# Derive an RFC 4193 ULA /64 from a seed: fd + 40-bit global ID + subnet 0,
+# leaving the rest of the fdXX:XXXX:XXXX::/48 free for other subnets.
+#
+# RFC 4193 asks for a *randomly* generated global ID, and a hash satisfies the
+# property that actually matters — that two sites picking independently will
+# not collide. What it adds is reproducibility, which is not optional here: the
+# prefix is written into the node's ignition at install time and cannot be
+# changed afterwards without a re-IP, so re-rolling it on the next invocation
+# would silently desync generate_configs from the running cluster. Seeded with
+# BASE_DOMAIN for the same reason BRIDGE_MAC is: the prefix belongs to the
+# network, and every cluster under one domain shares a bridge.
+stable_ula() {
+  local h
+  h="$(printf '%s' "$1" | sha256sum)"
+  printf 'fd%s:%s:%s:0000\n' "${h:0:2}" "${h:2:4}" "${h:6:4}"
+}
+
 ###############################################################################
 # Configuration — adjust these to your environment
 ###############################################################################
@@ -36,8 +53,14 @@ NODE_IPV4="${NODE_IPV4:-${IPV4_SUBNET}.10}"
 GATEWAY_IPV4="${GATEWAY_IPV4:-${IPV4_SUBNET}.1}"      # host bridge IPv4
 NETWORK_CIDR_V4="${NETWORK_CIDR_V4:-${IPV4_SUBNET}.0/24}"
 
-# IPv6 networking (externally routed — DNS/ingress face this side)
-IPV6_PREFIX="${IPV6_PREFIX:-2001:0db8:0000:0000}"
+# IPv6 networking. Defaults to a ULA derived from BASE_DOMAIN rather than a
+# global prefix, because a GUA has to come from somewhere: either the
+# documentation range 2001:db8::/32, which is not routable, or a slice of the
+# ISP's delegation, which rotates — and machineNetwork is fixed at install
+# time, so a rotation strands the node's IPv6 with no supported fix short of
+# the Lifecycle Agent. A ULA is stable by construction and reaches the
+# internet through the host's masquerade (see NETWORK_MODE).
+IPV6_PREFIX="${IPV6_PREFIX:-$(stable_ula "${BASE_DOMAIN}")}"
 NODE_IPV6="${NODE_IPV6:-${IPV6_PREFIX}::2}"
 GATEWAY_IPV6="${GATEWAY_IPV6:-${IPV6_PREFIX}::1}"         # host bridge IPv6
 DNS_SERVERS="${DNS_SERVERS:-[\"${GATEWAY_IPV6}\", \"${GATEWAY_IPV4}\"]}"  # YAML flow list; host forwards (DNS64+NAT64 upstream)
@@ -47,7 +70,7 @@ NTP_SERVER="${NTP_SERVER:-pool.ntp.org}"                  # public NTP pool (IPv
 
 # Libvirt
 NETWORK_NAME="${NETWORK_NAME:-ocp-net}"
-NETWORK_MODE="${NETWORK_MODE:-route}"   # 'route' (LAN-reachable) or 'nat' (host-only)
+NETWORK_MODE="${NETWORK_MODE:-nat}"     # 'nat' (host-only, no router setup) or 'route' (LAN-reachable)
 BRIDGE_NAME="${BRIDGE_NAME:-virbr-ocp}"
 BRIDGE_MAC="${BRIDGE_MAC:-$(stable_mac "${BASE_DOMAIN}")}"
 GATEWAY_LLA="${GATEWAY_LLA:-$(mac_to_lla "${BRIDGE_MAC}")}"   # bridge link-local
@@ -937,8 +960,13 @@ unrestrict_vm_lan() {
 main() {
   echo "========================================"
   echo " SNO Deployment: ${CLUSTER_NAME}.${BASE_DOMAIN}"
-  echo " Node IPv4:      ${NODE_IPV4} (external)"
-  echo " Node IPv6:      ${NODE_IPV6} (external)"
+  echo " Node IPv4:      ${NODE_IPV4}"
+  echo " Node IPv6:      ${NODE_IPV6}"
+  if [[ "${NETWORK_MODE}" == "nat" ]]; then
+    echo " Reachable from: this host only (NETWORK_MODE=nat)"
+  else
+    echo " Reachable from: the LAN, once routes point at this host"
+  fi
   echo " API:            ${API_DOMAIN}"
   echo " Apps wildcard:  *.${APPS_DOMAIN}"
   echo "========================================"
