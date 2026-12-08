@@ -106,7 +106,8 @@ sudo firewall-cmd --reload
 ```
 
 Substitute your own node IPv6 for `2001:db8::2` above — with the
-default ULA it will be something like `fdeb:5f2d:cc36:0000::2`. Run
+defaults it will be something like
+`fdeb:5f2d:cc36:0000:d1f1:831a:7ea2:f7bc`. Run
 `./deploy-sno.sh` with no arguments to see the resolved values, or
 check `NODE_IPV6` in the generated `agent-config.yaml`.
 
@@ -442,6 +443,20 @@ sudo virsh net-undefine ocp-net
   somewhere, and both sources are bad defaults: `2001:db8::/32` is the
   documentation range and is not routable, while a slice of an ISP
   delegation eventually rotates. Override it for route mode.
+- **Node address**: `NODE_IPV6` is `IPV6_PREFIX` plus a 64-bit interface
+  identifier hashed from `CLUSTER_NAME.BASE_DOMAIN` — the same seed as
+  `NODE_MAC`, and for the same reason. It used to be a fixed `::2`, which
+  is unique only *within* a prefix, and the prefix is seeded on
+  `BASE_DOMAIN` alone: two clusters under one domain share the bridge,
+  share the `/64`, and would both claim `::2`. The hash is taken as a
+  whole 64-bit identifier rather than a short host part because the host
+  part is the only field left to vary once the prefix is fixed, and 64
+  bits make a collision unmeetable instead of merely unlikely. Three
+  identifiers are reseeded rather than used: the all-zero subnet-router
+  anycast address, `::1` (the bridge), and the top 128 of the `/64` that
+  RFC 2526 reserves for subnet anycast. Like the prefix, this lands in
+  the node's ignition at install time, so an existing cluster installed
+  on the old `::2` must pin `NODE_IPV6` in `.env` before the next run.
 - **IPv6 default route**: `IPV6_DEFAULT_ROUTE=auto` gives the node a `::/0`
   only when this host has an IPv6 default route of its own to forward it to.
   The next hop is the bridge's link-local address, which is on-link, so a

@@ -41,6 +41,37 @@ stable_ula() {
   printf 'fd%s:%s:%s:0000\n' "${h:0:2}" "${h:2:4}" "${h:6:4}"
 }
 
+# Derive a 64-bit interface identifier from a seed, as the low four groups of
+# an address inside a /64.
+#
+# A fixed ::2 is only unique per prefix, and the prefix is seeded on
+# BASE_DOMAIN while NETWORK_NAME is fixed — so two clusters under one domain
+# share the bridge and the /64, and would both claim ::2. stable_mac already
+# disambiguates them on CLUSTER_NAME.BASE_DOMAIN; this does the same for the
+# address, which is the half that actually ends up in ignition.
+#
+# Three identifiers are not ours to hand out, so reseed rather than return
+# them: all-zero is the subnet-router anycast address of every /64, ...::1 is
+# the bridge, and RFC 2526 reserves the top 128 for subnet anycast. Each is
+# unreachable in practice — the widest is 2^-57 — but a wrong address here
+# surfaces as an unexplained install failure, not as a bad hash.
+stable_iid() {
+  local seed="$1" h iid
+  while :; do
+    h="$(printf '%s' "${seed}" | sha256sum)"
+    # Clear the u/l bit. A hashed identifier is locally administered and must
+    # not claim to carry a globally unique EUI-64.
+    printf -v iid '%04x:%s:%s:%s' \
+      "$(( 0x${h:0:4} & 0xfdff ))" "${h:4:4}" "${h:8:4}" "${h:12:4}"
+    case "${iid}" in
+      0000:0000:0000:0000|0000:0000:0000:0001|fdff:ffff:ffff:ff[89a-f]?)
+        seed="${seed}#" ;;
+      *)
+        printf '%s\n' "${iid}"; return ;;
+    esac
+  done
+}
+
 # Whether the node should be given a ::/0 route (see IPV6_DEFAULT_ROUTE).
 #
 # A default route whose next hop is on-link is indistinguishable, from the
@@ -77,7 +108,7 @@ NETWORK_CIDR_V4="${NETWORK_CIDR_V4:-${IPV4_SUBNET}.0/24}"
 # the Lifecycle Agent. A ULA is stable by construction and reaches the
 # internet through the host's masquerade (see NETWORK_MODE).
 IPV6_PREFIX="${IPV6_PREFIX:-$(stable_ula "${BASE_DOMAIN}")}"
-NODE_IPV6="${NODE_IPV6:-${IPV6_PREFIX}::2}"
+NODE_IPV6="${NODE_IPV6:-${IPV6_PREFIX}:$(stable_iid "${CLUSTER_NAME}.${BASE_DOMAIN}")}"
 GATEWAY_IPV6="${GATEWAY_IPV6:-${IPV6_PREFIX}::1}"         # host bridge IPv6
 DNS_SERVERS="${DNS_SERVERS:-[\"${GATEWAY_IPV6}\", \"${GATEWAY_IPV4}\"]}"  # YAML flow list; host forwards (DNS64+NAT64 upstream)
 NETWORK_CIDR_V6="${NETWORK_CIDR_V6:-${IPV6_PREFIX}::/64}"
