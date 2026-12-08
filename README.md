@@ -189,7 +189,7 @@ defaults in the script.
 | `VM_DISK` | `120` | OS disk in GiB |
 | `VM_DATA_DISK` | `80` | Data disk in GiB (for LVMS) |
 | `NTP_SERVER` | `pool.ntp.org` | NTP server |
-| `VM_NAME` | `ocp-sno` | Libvirt VM name |
+| `VM_NAME` | `<cluster>-sno` | Libvirt VM name (see Notes) |
 | `NETWORK_NAME` | `ocp-net` | Libvirt network name |
 | `NETWORK_MODE` | `nat` | Libvirt forward mode: `nat` or `route` (see Network routing) |
 | `BRIDGE_MAC` | hashed from `BASE_DOMAIN` | Host bridge MAC (see Notes) |
@@ -345,6 +345,10 @@ sudo virsh net-destroy ocp-net
 sudo virsh net-undefine ocp-net
 ```
 
+The VM is named `<cluster>-sno`, so the commands above assume the
+default `CLUSTER_NAME=ocp`. The network is *not* per cluster — leave it
+alone if another cluster under the same `BASE_DOMAIN` is still using it.
+
 ## Caveats
 
 - **Host memory**: Do not allocate more than roughly half of the host's
@@ -457,6 +461,23 @@ sudo virsh net-undefine ocp-net
   RFC 2526 reserves for subnet anycast. Like the prefix, this lands in
   the node's ignition at install time, so an existing cluster installed
   on the old `::2` must pin `NODE_IPV6` in `.env` before the next run.
+- **VM name**: `VM_NAME` is `<cluster>-sno`, derived rather than fixed
+  because the script treats the name as a claim on the host. Creating the
+  VM begins by destroying, undefining and deleting the disks of whatever
+  already answers to it, so that re-running the script is a rebuild rather
+  than an error. Under a constant name that is only true for one cluster:
+  the second one silently eats the first. This is the one collision in
+  this file that *succeeds* — a shared MAC or a shared address fails the
+  install, which is recoverable. Unlike the other derived values the
+  default is not hashed, because the name is something you type into
+  `virsh console`, and `CLUSTER_NAME` already identifies the cluster. It
+  keys on `CLUSTER_NAME` alone, so two clusters sharing a name under
+  different domains still collide; override `VM_NAME` for that. With the
+  default `CLUSTER_NAME=ocp` the value is `ocp-sno`, exactly what the name
+  used to be hardcoded to, so nothing moves for a default install. If you
+  already run a non-default `CLUSTER_NAME`, your VM is still called
+  `ocp-sno` and the script will no longer find it — pin `VM_NAME` or
+  `virsh domrename` it before the next run, or you will end up with two.
 - **IPv6 default route**: `IPV6_DEFAULT_ROUTE=auto` gives the node a `::/0`
   only when this host has an IPv6 default route of its own to forward it to.
   The next hop is the bridge's link-local address, which is on-link, so a

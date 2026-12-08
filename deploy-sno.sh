@@ -127,7 +127,11 @@ BRIDGE_NAME="${BRIDGE_NAME:-virbr-ocp}"
 BRIDGE_MAC="${BRIDGE_MAC:-$(stable_mac "${BASE_DOMAIN}")}"
 GATEWAY_LLA="${GATEWAY_LLA:-$(mac_to_lla "${BRIDGE_MAC}")}"   # bridge link-local
 NODE_MAC="${NODE_MAC:-$(stable_mac "${CLUSTER_NAME}.${BASE_DOMAIN}")}"
-VM_NAME="${VM_NAME:-ocp-sno}"
+# Per cluster, because create_vm destroys and undefines whatever already
+# answers to this name and deletes its disks. A constant default makes a
+# second cluster eat the first one instead of merely failing. CLUSTER_NAME
+# must be a DNS label, so this is always a valid libvirt domain name.
+VM_NAME="${VM_NAME:-${CLUSTER_NAME}-sno}"
 VM_VCPUS="${VM_VCPUS:-12}"
 VM_RAM="${VM_RAM:-32768}"        # MiB  (minimum 16384, 32768+ recommended)
 VM_DISK="${VM_DISK:-120}"        # GiB  (OS)
@@ -1022,6 +1026,7 @@ unrestrict_vm_lan() {
 main() {
   echo "========================================"
   echo " SNO Deployment: ${CLUSTER_NAME}.${BASE_DOMAIN}"
+  echo " VM:             ${VM_NAME} (recreated from scratch if it exists)"
   echo " Node IPv4:      ${NODE_IPV4}"
   echo " Node IPv6:      ${NODE_IPV6}"
   node_gets_ipv6_default_route \
