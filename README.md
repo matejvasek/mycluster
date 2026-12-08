@@ -106,7 +106,7 @@ sudo firewall-cmd --reload
 ```
 
 Substitute your own node IPv6 for `2001:db8::2` above — with the
-default ULA it will be something like `fd96:70f4:8839:0000::2`. Run
+default ULA it will be something like `fdeb:5f2d:cc36:0000::2`. Run
 `./deploy-sno.sh` with no arguments to see the resolved values, or
 check `NODE_IPV6` in the generated `agent-config.yaml`.
 
